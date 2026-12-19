@@ -6,7 +6,7 @@ blueprint:
     Button I: if the light is off, turns it on (where it left off, or with a chosen scene).
     If it is on, switches to the next theme (scene).
     Holding I increases brightness.
-    Triple-click I turns on the whole room.
+    Triple-click I turns on the room scene (or the whole room if no scene is set).
 
     Button O: press turns the light off, hold decreases brightness (only when the light is on).
     Triple-click O always turns off the whole room.
@@ -70,6 +70,16 @@ blueprint:
         target:
           entity:
             - domain: light
+    room_scene:
+      name: Room scene for triple-click
+      description: >
+        Scene that a triple-click of I turns on. Leave empty to turn on the
+        room lights where they left off.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: scene
     dim_step:
       name: Dimming step
       description: How many percent the brightness changes with each step while holding.
@@ -109,6 +119,7 @@ variables:
   light_entity: !input light
   themes: !input themes
   turn_on_scene: !input turn_on_scene
+  room_scene: !input room_scene
   theme_index: !input theme_index
   dim_step: !input dim_step
   dim_delay: !input dim_delay
@@ -148,7 +159,7 @@ triggers:
 
 actions:
   - choose:
-      # ---------- Button I: press = on / next theme, triple-click = turn on room ----------
+      # ---------- Button I: press = on / next theme, triple-click = room scene / turn on room ----------
       - conditions:
           - condition: trigger
             id: "on"
@@ -223,8 +234,16 @@ actions:
             continue_on_timeout: true
           - condition: template
             value_template: "{{ wait.trigger is not none }}"
-          - action: light.turn_on
-            target: !input room
+          - if:
+              - condition: template
+                value_template: "{{ room_scene | length > 0 }}"
+            then:
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ room_scene }}"
+            else:
+              - action: light.turn_on
+                target: !input room
 
       # ---------- Button I: hold = increase brightness ----------
       - conditions:

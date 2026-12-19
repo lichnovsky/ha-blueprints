@@ -1,0 +1,74 @@
+blueprint:
+  name: iPhone alarm sync
+  description: >
+    Stores the next morning alarm from an iPhone in a date-and-time helper
+    (input_datetime), e.g. for the Wake-up light blueprint.
+
+    An iOS shortcut calls this script with the times of all enabled alarms
+    (field "times", e.g. "06:30, 07:15, 14:00"). Only times inside the window
+    count. Each time is turned into its next occurrence (today if it is still
+    ahead, otherwise tomorrow) and the earliest one is stored.
+
+    When no alarm is inside the window, the helper is set to today 00:00 (a
+    time in the past), so nothing reacts to it.
+  domain: script
+  input:
+    alarm_helper:
+      name: Alarm helper
+      description: Date-and-time helper (input_datetime with date and time).
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    window_start:
+      name: Window from
+      description: Alarms earlier than this are ignored.
+      default: "00:00:00"
+      selector:
+        time:
+    window_end:
+      name: Window to
+      description: Alarms later than this are ignored.
+      default: "10:00:00"
+      selector:
+        time:
+
+fields:
+  times:
+    name: Alarm times
+    description: Times of the enabled alarms in HH:mm, separated by anything (comma, new line…).
+    example: "06:30, 07:15"
+    required: false
+    selector:
+      text:
+
+mode: restart
+
+sequence:
+  - variables:
+      helper: !input alarm_helper
+      window_start: !input window_start
+      window_end: !input window_end
+      next_alarm: >
+        {% set n = now() %}
+        {% set ns = namespace(best=none) %}
+        {% for t in (times | default('') | string) | regex_findall('(\d{1,2}):(\d{2})') %}
+          {% set h = t[0] | int %}
+          {% set m = t[1] | int %}
+          {% set hms = '%02d:%02d:00' % (h, m) %}
+          {% if h < 24 and m < 60 and hms >= window_start and hms <= window_end %}
+            {% set dt = n.replace(hour=h, minute=m, second=0, microsecond=0) %}
+            {% if dt <= n %}
+              {% set dt = (n + timedelta(days=1)).replace(hour=h, minute=m, second=0, microsecond=0) %}
+            {% endif %}
+            {% if ns.best is none or dt < ns.best %}
+              {% set ns.best = dt %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {{ (ns.best if ns.best is not none else today_at('00:00')).strftime('%Y-%m-%d %H:%M:%S') }}
+  - action: input_datetime.set_datetime
+    target:
+      entity_id: "{{ helper }}"
+    data:
+      datetime: "{{ next_alarm }}"

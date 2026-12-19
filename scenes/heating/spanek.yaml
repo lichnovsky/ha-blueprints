@@ -1,0 +1,9 @@
+- name: Topení – Spánek
+  id: topeni_spanek
+  entities:
+    climate.loznice:
+      state: heat
+      temperature: 20
+    climate.obyvak:
+      state: heat
+      temperature: 19

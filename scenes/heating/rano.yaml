@@ -1,0 +1,9 @@
+- name: Topení – Ráno
+  id: topeni_rano
+  entities:
+    climate.loznice:
+      state: heat
+      temperature: 24
+    climate.obyvak:
+      state: heat
+      temperature: 19

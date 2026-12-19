@@ -1,0 +1,448 @@
+blueprint:
+  name: Heating modes
+  description: >
+    Switches a heating mode (input_select helper) and turns on the scene of
+    that mode. Each scene holds the temperature of every radiator.
+
+    - **Sleep** at the sleep time.
+
+    - **Morning** the set number of minutes before the earliest alarm in the
+    morning window. With no alarm set for today, at the fallback time.
+    Morning lasts the set duration, then Home follows.
+
+    - **Home** after Morning, and at the afternoon time whether anyone is
+    home or not.
+
+    - **Away** when the last person leaves home inside the departure window,
+    and only from Morning or Home. Leaving while asleep changes nothing.
+
+    - **Out of town** between the "from" and "to" date-and-time helpers. It
+    ends the set number of hours before "to", so the flat is warm on
+    arrival. Nothing else switches the mode during that period.
+
+    Choosing a mode by hand turns on its scene too. After a restart, a reload
+    of the automation or the end of the out-of-town period, the mode is worked
+    out from the time of day (Away is kept until the afternoon time).
+  domain: automation
+  input:
+    mode_section:
+      name: Mode helper and scenes
+      input:
+        mode_helper:
+          name: Mode helper
+          description: input_select whose options are the mode names below.
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+        mode_sleep:
+          name: Sleep mode name
+          default: Spánek
+          selector:
+            text:
+        scene_sleep:
+          name: Sleep scene
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode_morning:
+          name: Morning mode name
+          default: Ráno
+          selector:
+            text:
+        scene_morning:
+          name: Morning scene
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode_home:
+          name: Home mode name
+          default: Doma
+          selector:
+            text:
+        scene_home:
+          name: Home scene
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode_away:
+          name: Away mode name
+          default: Pryč
+          selector:
+            text:
+        scene_away:
+          name: Away scene
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode_out:
+          name: Out-of-town mode name
+          default: Mimo město
+          selector:
+            text:
+        scene_out:
+          name: Out-of-town scene
+          selector:
+            entity:
+              filter:
+                - domain: scene
+    times_section:
+      name: Sleep and afternoon
+      input:
+        sleep_time:
+          name: Sleep time
+          description: Time helper (input_datetime with time only).
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+        home_time:
+          name: Afternoon time
+          description: Time helper (input_datetime with time only). Home mode starts here.
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+    morning_section:
+      name: Morning
+      input:
+        alarms:
+          name: Alarms
+          description: >
+            Date-and-time helpers (input_datetime with date and time), one per
+            phone. The earliest alarm inside the morning window counts.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: input_datetime
+        lead_time:
+          name: Start before alarm
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 180
+              step: 1
+              unit_of_measurement: min
+        alarm_window_start:
+          name: Morning window from
+          description: Alarms earlier than this are ignored.
+          default: "05:00:00"
+          selector:
+            time:
+        alarm_window_end:
+          name: Morning window to
+          description: Alarms later than this are ignored.
+          default: "09:00:00"
+          selector:
+            time:
+        fallback_time:
+          name: Fallback time
+          description: Morning starts at this time when no alarm is set for today.
+          default: "06:46:00"
+          selector:
+            time:
+        morning_duration:
+          name: Morning duration
+          description: How long Morning lasts before Home follows.
+          default: 60
+          selector:
+            number:
+              min: 1
+              max: 300
+              step: 1
+              unit_of_measurement: min
+    away_section:
+      name: Leaving home
+      input:
+        persons:
+          name: People
+          description: Away starts when the last of them leaves home.
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: person
+        departure_start:
+          name: Departure window from
+          default: "00:00:00"
+          selector:
+            time:
+        departure_end:
+          name: Departure window to
+          description: Leaving outside the window does not change the mode.
+          default: "12:00:00"
+          selector:
+            time:
+    out_section:
+      name: Out of town
+      input:
+        out_from:
+          name: Out of town from
+          description: Date-and-time helper (input_datetime with date and time).
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+        out_to:
+          name: Out of town to
+          description: Date-and-time helper (input_datetime with date and time). When you are back.
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+        preheat:
+          name: Preheat
+          description: How many hours before "to" the normal modes come back.
+          default: 3
+          selector:
+            number:
+              min: 0
+              max: 24
+              step: 0.5
+              unit_of_measurement: h
+
+mode: queued
+max: 10
+
+trigger_variables:
+  alarms: !input alarms
+  lead_time: !input lead_time
+  alarm_window_start: !input alarm_window_start
+  alarm_window_end: !input alarm_window_end
+  out_from: !input out_from
+  out_to: !input out_to
+  preheat: !input preheat
+  all_scenes:
+    - !input scene_sleep
+    - !input scene_morning
+    - !input scene_home
+    - !input scene_away
+    - !input scene_out
+
+triggers:
+  - trigger: time
+    at: !input sleep_time
+    id: sleep
+  - trigger: time
+    at: !input home_time
+    id: home
+  # Re-rendered every minute (because of now()) and whenever an alarm changes.
+  - trigger: template
+    id: alarm
+    value_template: >
+      {% set now_ts = now().timestamp() %}
+      {% set ns = namespace(next=none) %}
+      {% for e in alarms %}
+        {% set ts = state_attr(e, 'timestamp') %}
+        {% if ts is number and ts > now_ts %}
+          {% set t = ts | timestamp_custom('%H:%M:%S') %}
+          {% if t >= alarm_window_start and t <= alarm_window_end and (ns.next is none or ts < ns.next) %}
+            {% set ns.next = ts %}
+          {% endif %}
+        {% endif %}
+      {% endfor %}
+      {{ ns.next is not none and now_ts >= ns.next - lead_time * 60 }}
+  - trigger: time
+    at: !input fallback_time
+    id: fallback
+  - trigger: state
+    entity_id: !input mode_helper
+    to: !input mode_morning
+    for:
+      minutes: !input morning_duration
+    id: morning_end
+  - trigger: state
+    entity_id: !input persons
+    from: home
+    not_to:
+      - unknown
+      - unavailable
+    id: departure
+  - trigger: template
+    id: out_start
+    value_template: &in_period >
+      {% set f = state_attr(out_from, 'timestamp') %}
+      {% set t = state_attr(out_to, 'timestamp') %}
+      {{ f is number and t is number and f <= now().timestamp() < t - preheat * 3600 }}
+  - trigger: template
+    id: out_end
+    value_template: >
+      {% set f = state_attr(out_from, 'timestamp') %}
+      {% set t = state_attr(out_to, 'timestamp') %}
+      {{ not (f is number and t is number and f <= now().timestamp() < t - preheat * 3600) }}
+  - trigger: homeassistant
+    event: start
+    id: recalc
+  - trigger: event
+    event_type: automation_reloaded
+    id: recalc
+  - trigger: state
+    entity_id: !input mode_helper
+    not_to:
+      - unknown
+      - unavailable
+    id: mode_changed
+  # Fires when every radiator in the scenes is reachable again.
+  - trigger: template
+    id: radiators_back
+    value_template: >
+      {% set ns = namespace(l=[]) %}
+      {% for s in all_scenes %}
+        {% set ns.l = ns.l + (state_attr(s, 'entity_id') or []) %}
+      {% endfor %}
+      {{ ns.l | count > 0 and ns.l | select('is_state', ['unavailable', 'unknown']) | list | count == 0 }}
+
+variables:
+  mode_helper: !input mode_helper
+  mode_sleep: !input mode_sleep
+  mode_morning: !input mode_morning
+  mode_home: !input mode_home
+  mode_away: !input mode_away
+  mode_out: !input mode_out
+  scene_sleep: !input scene_sleep
+  scene_morning: !input scene_morning
+  scene_home: !input scene_home
+  scene_away: !input scene_away
+  scene_out: !input scene_out
+  sleep_time: !input sleep_time
+  home_time: !input home_time
+  fallback_time: !input fallback_time
+  morning_duration: !input morning_duration
+  persons: !input persons
+  scenes: >
+    {{ {mode_sleep: scene_sleep, mode_morning: scene_morning, mode_home: scene_home,
+        mode_away: scene_away, mode_out: scene_out} }}
+  current: "{{ states(mode_helper) }}"
+  in_period: *in_period
+  # Alarms set for today inside the morning window (timestamps).
+  today_alarms: >
+    {% set today = now().strftime('%Y-%m-%d') %}
+    {% set ns = namespace(l=[]) %}
+    {% for e in alarms %}
+      {% set ts = state_attr(e, 'timestamp') %}
+      {% if ts is number and ts | timestamp_custom('%Y-%m-%d') == today %}
+        {% set t = ts | timestamp_custom('%H:%M:%S') %}
+        {% if t >= alarm_window_start and t <= alarm_window_end %}
+          {% set ns.l = ns.l + [ts] %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.l }}
+  morning_start: >
+    {{ ((today_alarms | min) - lead_time * 60) | timestamp_custom('%H:%M:%S')
+       if today_alarms | count > 0 else fallback_time }}
+  # The mode that belongs to the current time: whichever start came last.
+  expected: >
+    {% if in_period %}
+      {{ mode_out }}
+    {% else %}
+      {% set n = now() %}
+      {% set morning_end = (today_at(morning_start) + timedelta(minutes=morning_duration)).strftime('%H:%M:%S') %}
+      {% set ns = namespace(best=none, mode=mode_sleep, slot='') %}
+      {% for slot, mode, t in [('morning', mode_morning, morning_start), ('day', mode_home, morning_end),
+                               ('home', mode_home, states(home_time)), ('sleep', mode_sleep, states(sleep_time))] %}
+        {% set dt = today_at(t) %}
+        {% if dt > n %}{% set dt = dt - timedelta(days=1) %}{% endif %}
+        {% if ns.best is none or dt > ns.best %}
+          {% set ns.best = dt %}
+          {% set ns.mode = mode %}
+          {% set ns.slot = slot %}
+        {% endif %}
+      {% endfor %}
+      {{ mode_away if ns.slot in ['morning', 'day'] and current == mode_away else ns.mode }}
+    {% endif %}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: sleep
+          - "{{ not in_period }}"
+        sequence: &select
+          - variables:
+              target_mode: >
+                {{ {'sleep': mode_sleep, 'home': mode_home, 'alarm': mode_morning,
+                    'fallback': mode_morning, 'morning_end': mode_home, 'departure': mode_away,
+                    'out_start': mode_out}.get(trigger.id, expected) }}
+          - if:
+              - "{{ current != target_mode }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ mode_helper }}"
+                data:
+                  option: "{{ target_mode }}"
+      - conditions:
+          - condition: trigger
+            id: home
+          - "{{ not in_period }}"
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: alarm
+          - "{{ not in_period and current == mode_sleep }}"
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: fallback
+          - "{{ not in_period and current == mode_sleep and today_alarms | count == 0 }}"
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: morning_end
+          - "{{ not in_period and current == mode_morning }}"
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: departure
+          - "{{ not in_period and current in [mode_morning, mode_home] }}"
+          - "{{ persons | select('is_state', 'home') | list | count == 0 }}"
+          - condition: time
+            after: !input departure_start
+            before: !input departure_end
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: out_start
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: out_end
+          - "{{ current == mode_out }}"
+        sequence: *select
+      - conditions:
+          - condition: trigger
+            id: recalc
+        sequence:
+          - if:
+              - "{{ current != expected }}"
+            then: *select
+            else:
+              - condition: template
+                value_template: "{{ scenes.get(current) is not none }}"
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ scenes.get(current) }}"
+      - conditions:
+          - condition: trigger
+            id: mode_changed
+          - "{{ scenes.get(current) is not none }}"
+        sequence:
+          - action: scene.turn_on
+            target:
+              entity_id: "{{ scenes.get(current) }}"
+      - conditions:
+          - condition: trigger
+            id: radiators_back
+          - "{{ scenes.get(current) is not none }}"
+        sequence:
+          - action: scene.turn_on
+            target:
+              entity_id: "{{ scenes.get(current) }}"

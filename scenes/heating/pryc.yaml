@@ -1,0 +1,9 @@
+- name: Topení – Pryč
+  id: topeni_pryc
+  entities:
+    climate.loznice:
+      state: heat
+      temperature: 19
+    climate.obyvak:
+      state: heat
+      temperature: 19

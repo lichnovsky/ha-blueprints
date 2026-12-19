@@ -1,0 +1,9 @@
+- name: Topení – Mimo město
+  id: topeni_mimo_mesto
+  entities:
+    climate.loznice:
+      state: heat
+      temperature: 17
+    climate.obyvak:
+      state: heat
+      temperature: 17

@@ -1,9 +1,0 @@
-- name: Topení – Doma
-  id: topeni_doma
-  entities:
-    climate.loznice:
-      state: heat
-      temperature: 22
-    climate.obyvak:
-      state: heat
-      temperature: 22

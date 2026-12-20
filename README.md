@@ -31,10 +31,10 @@ Home Assistant blueprints.
 
 #### Heating scenes
 
-[scenes/heating/](scenes/heating/) holds one scene per mode with the temperature of each radiator. Replace `climate.loznice` and `climate.obyvak` with your thermostats, copy the folder to your Home Assistant config as `scenes/heating/` and add to `configuration.yaml`:
+[scenes/heating_modes.yaml](scenes/heating_modes.yaml) holds one scene per mode with the temperature of each radiator. Replace `climate.loznice` and `climate.obyvak` with your thermostats, save the file in your Home Assistant config as `heating_modes.yaml` and add to `configuration.yaml`:
 
 ```yaml
-scene manual: !include_dir_merge_list scenes/heating/
+scene manual: !include heating_modes.yaml
 ```
 
 Keep `state: heat` in the scenes: `off` would switch the thermostat off. After editing a scene, reload scenes (Developer tools → YAML → Scenes); the new temperature applies at the next mode change.

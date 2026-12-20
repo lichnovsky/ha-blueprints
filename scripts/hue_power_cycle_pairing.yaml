@@ -1,0 +1,106 @@
+blueprint:
+  name: Hue light – pairing via smart plug
+  description: >
+    Factory resets a Philips Hue light (e.g. 9290022166, Hue white and color
+    ambiance E27) by power cycling it with the smart plug or relay it is
+    connected to, so it can join Zigbee2MQTT.
+
+    Sequence from the Zigbee2MQTT docs: start with the light on, then 5 times
+    switch it off for 2 seconds and on for 8 seconds. The light pulses when
+    the reset worked.
+
+    Optionally, Zigbee2MQTT is opened for joining first (permit join), so the
+    light pairs right after the reset.
+  domain: script
+  input:
+    plug:
+      name: Smart plug
+      description: Switch that powers the light (smart plug, relay…).
+      selector:
+        entity:
+          filter:
+            - domain: switch
+    permit_join:
+      name: Permit join
+      description: Open Zigbee2MQTT for joining before the reset.
+      default: true
+      selector:
+        boolean:
+    permit_join_time:
+      name: Permit join time
+      description: How long Zigbee2MQTT stays open for joining.
+      default: 254
+      selector:
+        number:
+          min: 30
+          max: 254
+          unit_of_measurement: s
+    base_topic:
+      name: Zigbee2MQTT base topic
+      default: zigbee2mqtt
+      selector:
+        text:
+    cycles:
+      name: Cycles
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 10
+    off_seconds:
+      name: Off time
+      default: 2
+      selector:
+        number:
+          min: 0.5
+          max: 10
+          step: 0.5
+          unit_of_measurement: s
+    on_seconds:
+      name: On time
+      default: 8
+      selector:
+        number:
+          min: 1
+          max: 20
+          step: 0.5
+          unit_of_measurement: s
+
+mode: single
+
+sequence:
+  - variables:
+      plug: !input plug
+      permit_join: !input permit_join
+      permit_join_time: !input permit_join_time
+      base_topic: !input base_topic
+      cycles: !input cycles
+      off_seconds: !input off_seconds
+      on_seconds: !input on_seconds
+  - if:
+      - condition: template
+        value_template: "{{ permit_join }}"
+    then:
+      - action: mqtt.publish
+        data:
+          topic: "{{ base_topic }}/bridge/request/permit_join"
+          payload: "{{ {'time': permit_join_time | int} | to_json }}"
+  # Start with the light on.
+  - action: switch.turn_on
+    target:
+      entity_id: "{{ plug }}"
+  - delay:
+      seconds: "{{ on_seconds }}"
+  - repeat:
+      count: "{{ cycles | int }}"
+      sequence:
+        - action: switch.turn_off
+          target:
+            entity_id: "{{ plug }}"
+        - delay:
+            seconds: "{{ off_seconds }}"
+        - action: switch.turn_on
+          target:
+            entity_id: "{{ plug }}"
+        - delay:
+            seconds: "{{ on_seconds }}"

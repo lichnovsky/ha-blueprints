@@ -4,7 +4,7 @@ blueprint:
     Switches a heating mode (input_select helper) and turns on the scene of
     that mode. Each scene holds the temperature of every radiator.
 
-    - **Sleep** at the sleep time.
+    - **Sleep** at bedtime.
 
     - **Morning** the set number of minutes before the earliest alarm in the
     morning window. With no alarm set for today, at the fallback time.
@@ -16,9 +16,10 @@ blueprint:
     - **Away** when the last person leaves home inside the departure window,
     and only from Morning or Home. Leaving while asleep changes nothing.
 
-    - **Out of town** between the "from" and "to" date-and-time helpers. It
-    ends the set number of hours before "to", so the flat is warm on
-    arrival. Nothing else switches the mode during that period.
+    - **Out of town** during any event in the out-of-town calendar (e.g. a
+    Local Calendar used only for this). It ends the set number of hours
+    before the event ends, so the flat is warm on arrival. Nothing else
+    switches the mode during that period.
 
     Choosing a mode by hand turns on its scene too. After a restart, a reload
     of the automation or the end of the out-of-town period, the mode is worked
@@ -94,19 +95,17 @@ blueprint:
       name: Sleep and afternoon
       input:
         sleep_time:
-          name: Sleep time
-          description: Time helper (input_datetime with time only).
+          name: Bedtime
+          description: Sleep mode starts at this time in the evening.
+          default: "22:00:00"
           selector:
-            entity:
-              filter:
-                - domain: input_datetime
+            time:
         home_time:
           name: Afternoon time
-          description: Time helper (input_datetime with time only). Home mode starts here.
+          description: Home mode starts here, whether anyone is home or not.
+          default: "15:00:00"
           selector:
-            entity:
-              filter:
-                - domain: input_datetime
+            time:
     morning_section:
       name: Morning
       input:
@@ -114,7 +113,8 @@ blueprint:
           name: Alarms
           description: >
             Date-and-time helpers (input_datetime with date and time), one per
-            phone. The earliest alarm inside the morning window counts.
+            person or phone. All of them count: the earliest one inside the
+            morning window starts Morning.
           default: []
           selector:
             entity:
@@ -145,7 +145,7 @@ blueprint:
         fallback_time:
           name: Fallback time
           description: Morning starts at this time when no alarm is set for today.
-          default: "06:46:00"
+          default: "06:45:00"
           selector:
             time:
         morning_duration:
@@ -183,23 +183,18 @@ blueprint:
     out_section:
       name: Out of town
       input:
-        out_from:
-          name: Out of town from
-          description: Date-and-time helper (input_datetime with date and time).
+        out_calendar:
+          name: Out-of-town calendar
+          description: >
+            Every event in this calendar is an out-of-town period, so keep it
+            for this only. Plan trips as events from leaving to coming back.
           selector:
             entity:
               filter:
-                - domain: input_datetime
-        out_to:
-          name: Out of town to
-          description: Date-and-time helper (input_datetime with date and time). When you are back.
-          selector:
-            entity:
-              filter:
-                - domain: input_datetime
+                - domain: calendar
         preheat:
           name: Preheat
-          description: How many hours before "to" the normal modes come back.
+          description: How many hours before the event ends the normal modes come back.
           default: 3
           selector:
             number:
@@ -216,8 +211,7 @@ trigger_variables:
   lead_time: !input lead_time
   alarm_window_start: !input alarm_window_start
   alarm_window_end: !input alarm_window_end
-  out_from: !input out_from
-  out_to: !input out_to
+  out_calendar: !input out_calendar
   preheat: !input preheat
   all_scenes:
     - !input scene_sleep
@@ -268,15 +262,13 @@ triggers:
   - trigger: template
     id: out_start
     value_template: &in_period >
-      {% set f = state_attr(out_from, 'timestamp') %}
-      {% set t = state_attr(out_to, 'timestamp') %}
-      {{ f is number and t is number and f <= now().timestamp() < t - preheat * 3600 }}
+      {% set end = as_timestamp(state_attr(out_calendar, 'end_time'), none) %}
+      {{ is_state(out_calendar, 'on') and end is not none and now().timestamp() < end - preheat * 3600 }}
   - trigger: template
     id: out_end
     value_template: >
-      {% set f = state_attr(out_from, 'timestamp') %}
-      {% set t = state_attr(out_to, 'timestamp') %}
-      {{ not (f is number and t is number and f <= now().timestamp() < t - preheat * 3600) }}
+      {% set end = as_timestamp(state_attr(out_calendar, 'end_time'), none) %}
+      {{ not (is_state(out_calendar, 'on') and end is not none and now().timestamp() < end - preheat * 3600) }}
   - trigger: homeassistant
     event: start
     id: recalc
@@ -347,7 +339,7 @@ variables:
       {% set morning_end = (today_at(morning_start) + timedelta(minutes=morning_duration)).strftime('%H:%M:%S') %}
       {% set ns = namespace(best=none, mode=mode_sleep, slot='') %}
       {% for slot, mode, t in [('morning', mode_morning, morning_start), ('day', mode_home, morning_end),
-                               ('home', mode_home, states(home_time)), ('sleep', mode_sleep, states(sleep_time))] %}
+                               ('home', mode_home, home_time), ('sleep', mode_sleep, sleep_time)] %}
         {% set dt = today_at(t) %}
         {% if dt > n %}{% set dt = dt - timedelta(days=1) %}{% endif %}
         {% if ns.best is none or dt > ns.best %}

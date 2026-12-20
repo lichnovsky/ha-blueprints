@@ -29,19 +29,24 @@ Home Assistant blueprints.
 | --- | --- | --- |
 | [Heating modes](climate/heating_mode_controller.yaml) | Switches heating modes (sleep, morning by alarms, home, away, out of town) in an input_select and turns on a scene per mode | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Flichnovsky%2Fha-blueprints%2Fblob%2Fmain%2Fclimate%2Fheating_mode_controller.yaml) |
 
-#### Heating scenes
+#### Heating setup
 
-[scenes/heating_modes.yaml](scenes/heating_modes.yaml) holds one scene per mode with the temperature of each radiator. Replace `climate.loznice` and `climate.obyvak` with your thermostats, save the file in your Home Assistant config as `heating_modes.yaml` and add to `configuration.yaml`:
+Copy these files to your Home Assistant config under the same paths:
+
+- [scenes/heating_modes.yaml](scenes/heating_modes.yaml): one scene per mode with the temperature of each radiator. Replace the `climate.*` entities with your thermostats.
+- [helpers/heating_modes.yaml](helpers/heating_modes.yaml): the mode helper (`input_select.rezim_topeni`).
+
+Then add to `configuration.yaml`:
 
 ```yaml
-scene manual: !include heating_modes.yaml
+scene manual: !include scenes/heating_modes.yaml
+input_select: !include helpers/heating_modes.yaml
 ```
+
+If `configuration.yaml` already has an `input_select:` key, move the content of the helper file under it instead.
 
 Keep `state: heat` in the scenes: `off` would switch the thermostat off. After editing a scene, reload scenes (Developer tools → YAML → Scenes); the new temperature applies at the next mode change.
 
-Helpers the blueprint needs:
+Out-of-town calendar: add the **Local Calendar** integration (Settings → Devices & services → Add integration; it cannot be set up in YAML) and name it e.g. `Topení`. Every event in it is an out-of-town period, so keep it for this only.
 
-- `input_select` with the options `Spánek`, `Ráno`, `Doma`, `Pryč`, `Mimo město` (or your own names, set in the blueprint)
-- two time helpers (`input_datetime`, time only): sleep time and afternoon time
-- two date-and-time helpers (`input_datetime`, date and time): out of town from and to
-- alarms: date-and-time helpers, e.g. filled by [iPhone alarm sync](scripts/ios_alarm_sync.yaml)
+Alarms: date-and-time helpers (`input_datetime`), one per person, e.g. filled by [iPhone alarm sync](scripts/ios_alarm_sync.yaml). The earliest one counts.

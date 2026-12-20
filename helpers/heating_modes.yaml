@@ -1,0 +1,9 @@
+rezim_topeni:
+  name: Režim topení
+  icon: mdi:radiator
+  options:
+    - Spánek
+    - Ráno
+    - Doma
+    - Pryč
+    - Mimo město

@@ -1,0 +1,294 @@
+blueprint:
+  name: Philips Hue dimmer switch gen 1 – room with scenes (Zigbee2MQTT)
+  description: >
+    Control a room with the Philips Hue dimmer switch, 1st generation
+    (RWL020/RWL021), via Zigbee2MQTT.
+
+    On button: if the room is off, turns it on with the default scene.
+    If any light in the room is on, switches to the next scene.
+
+    Off button: turns the whole room off.
+
+    Dim up / dim down: press changes brightness by one step, hold keeps
+    changing it until released. Only lights that are on and can dim are
+    changed (on/off-only lights are left alone), each relative to its own
+    brightness, so the ratios from a scene are kept. Dimming down stops at the
+    lowest brightness and never turns a light off.
+
+    Note: Zigbee2MQTT creates the MQTT device triggers only after an action has
+    been seen once, so press and hold every button once (and release it) before
+    setting up the automation.
+  domain: automation
+  input:
+    remote:
+      name: Hue dimmer switch
+      description: Your Hue dimmer switch (RWL020/RWL021) from Zigbee2MQTT.
+      selector:
+        device:
+          filter:
+            - integration: mqtt
+    light:
+      name: Room or lights
+      description: >
+        What the remote controls: a room (area), a floor, a label, devices or
+        individual lights. Light groups (Home Assistant or Zigbee2MQTT) work too.
+      selector:
+        target:
+          entity:
+            - domain: light
+    default_scene:
+      name: Default scene
+      description: Scene the on button turns on when the room is off.
+      selector:
+        entity:
+          filter:
+            - domain: scene
+    scenes:
+      name: Scenes
+      description: >
+        Scenes cycled through with the on button while the room is on
+        (reading, night light, focus…). The default scene may be one of them;
+        then cycling continues after it.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: scene
+    theme_index:
+      name: Scene index helper
+      description: >
+        Number helper (input_number) where the automation stores which scene
+        is currently active. Min 0, max 20, step 1 is enough.
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+    dim_step:
+      name: Dimming step
+      description: How many percent the brightness changes with each step.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 1
+          unit_of_measurement: "%"
+    dim_delay:
+      name: Dimming speed
+      description: Delay between steps while a dim button is held.
+      default: 300
+      selector:
+        number:
+          min: 100
+          max: 1000
+          step: 50
+          unit_of_measurement: ms
+
+# restart: the dimmer repeats the hold event while a button is held, each one
+# restarts the dimming loop instead of starting a parallel one
+mode: restart
+max_exceeded: silent
+
+variables:
+  light_target: !input light
+  default_scene: !input default_scene
+  scenes: !input scenes
+  theme_index: !input theme_index
+  dim_step: !input dim_step
+  dim_delay: !input dim_delay
+  step_abs: "{{ (dim_step * 2.55) | int }}"
+  # Lights behind the target, with light groups expanded to their members
+  lights: >
+    {% set t = light_target if light_target is mapping else {'entity_id': light_target} %}
+    {% macro as_list(v) %}{{ ([v] if v is string else (v or [])) | to_json }}{% endmacro %}
+    {% set ns = namespace(e=[], areas=[]) %}
+    {% set ns.e = as_list(t.get('entity_id')) | from_json %}
+    {% set ns.areas = as_list(t.get('area_id')) | from_json %}
+    {% for f in as_list(t.get('floor_id')) | from_json %}
+      {% set ns.areas = ns.areas + floor_areas(f) %}
+    {% endfor %}
+    {% for a in ns.areas %}
+      {% set ns.e = ns.e + area_entities(a) %}
+    {% endfor %}
+    {% for d in as_list(t.get('device_id')) | from_json %}
+      {% set ns.e = ns.e + device_entities(d) %}
+    {% endfor %}
+    {% for l in as_list(t.get('label_id')) | from_json %}
+      {% set ns.e = ns.e + label_entities(l) %}
+    {% endfor %}
+    {{ expand(ns.e | select('match', 'light\.') | unique | list)
+       | map(attribute='entity_id') | select('match', 'light\.') | unique | list }}
+
+triggers:
+  - trigger: device
+    domain: mqtt
+    device_id: !input remote
+    type: action
+    subtype: on_press
+    id: "on"
+  - trigger: device
+    domain: mqtt
+    device_id: !input remote
+    type: action
+    subtype: off_press
+    id: "off"
+  - trigger: device
+    domain: mqtt
+    device_id: !input remote
+    type: action
+    subtype: up_press
+    id: up
+  - trigger: device
+    domain: mqtt
+    device_id: !input remote
+    type: action
+    subtype: down_press
+    id: down
+  - trigger: device
+    domain: mqtt
+    device_id: !input remote
+    type: action
+    subtype: up_hold
+    id: up_hold
+  - trigger: device
+    domain: mqtt
+    device_id: !input remote
+    type: action
+    subtype: down_hold
+    id: down_hold
+
+actions:
+  - choose:
+      # ---------- On: default scene when off, next scene when on ----------
+      - conditions:
+          - condition: trigger
+            id: "on"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ lights | select('is_state', 'on') | list | count == 0 }}"
+            then:
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ default_scene }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ default_scene in scenes }}"
+                then:
+                  - action: input_number.set_value
+                    target:
+                      entity_id: "{{ theme_index }}"
+                    data:
+                      value: "{{ scenes.index(default_scene) }}"
+            else:
+              - condition: template
+                value_template: "{{ scenes | count > 0 }}"
+              - variables:
+                  next_idx: >
+                    {{ ((states(theme_index) | float(-1) | int) + 1) % (scenes | count) }}
+              - action: input_number.set_value
+                target:
+                  entity_id: "{{ theme_index }}"
+                data:
+                  value: "{{ next_idx }}"
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ scenes[next_idx | int] }}"
+
+      # ---------- Off: whole room off ----------
+      - conditions:
+          - condition: trigger
+            id: "off"
+        sequence:
+          - action: light.turn_off
+            target: !input light
+
+      # ---------- Dim up / down: press = one step, hold = until released ----------
+      - conditions:
+          - condition: trigger
+            id:
+              - up
+              - down
+              - up_hold
+              - down_hold
+        sequence:
+          - variables:
+              direction: "{{ 1 if trigger.id in ['up', 'up_hold'] else -1 }}"
+              is_hold: "{{ trigger.id in ['up_hold', 'down_hold'] }}"
+          - repeat:
+              sequence:
+                - variables:
+                    # Lights that are on and support more than on/off
+                    dim_lights: >
+                      {% set ns = namespace(out=[]) %}
+                      {% for e in lights | select('is_state', 'on') %}
+                        {% set modes = state_attr(e, 'supported_color_modes') or [] %}
+                        {% if modes | reject('eq', 'onoff') | list | count > 0 %}
+                          {% set ns.out = ns.out + [e] %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.out }}
+                    # Going down, lights a full step would turn off go to the minimum instead
+                    low_lights: >
+                      {% set ns = namespace(out=[]) %}
+                      {% for e in dim_lights %}
+                        {% if direction < 0 and state_attr(e, 'brightness') | int(0) <= step_abs %}
+                          {% set ns.out = ns.out + [e] %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.out }}
+                    step_lights: "{{ dim_lights | reject('in', low_lights) | list }}"
+                - condition: template
+                  value_template: "{{ dim_lights | count > 0 }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ step_lights | count > 0 }}"
+                  then:
+                    - action: light.turn_on
+                      target:
+                        entity_id: "{{ step_lights }}"
+                      data:
+                        brightness_step_pct: "{{ direction * dim_step }}"
+                        transition: "{{ dim_delay / 1000 }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ low_lights | count > 0 }}"
+                  then:
+                    - action: light.turn_on
+                      target:
+                        entity_id: "{{ low_lights }}"
+                      data:
+                        brightness: 1
+                        transition: "{{ dim_delay / 1000 }}"
+                # A short press is a single step
+                - condition: template
+                  value_template: "{{ is_hold }}"
+                - wait_for_trigger:
+                    - trigger: device
+                      domain: mqtt
+                      device_id: !input remote
+                      type: action
+                      subtype: up_hold_release
+                    - trigger: device
+                      domain: mqtt
+                      device_id: !input remote
+                      type: action
+                      subtype: down_hold_release
+                  timeout:
+                    milliseconds: "{{ dim_delay }}"
+                  continue_on_timeout: true
+              until:
+                - condition: template
+                  value_template: >
+                    {% set ns = namespace(b=[]) %}
+                    {% for e in lights | select('is_state', 'on') %}
+                      {% if (state_attr(e, 'supported_color_modes') or []) | reject('eq', 'onoff') | list | count > 0 %}
+                        {% set ns.b = ns.b + [state_attr(e, 'brightness') | int(0)] %}
+                      {% endif %}
+                    {% endfor %}
+                    {% set b = ns.b or [0] %}
+                    {{ wait.trigger is not none
+                       or repeat.index >= 30
+                       or (direction > 0 and b | min >= 255)
+                       or (direction < 0 and b | max <= 1) }}
